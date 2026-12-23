@@ -29,9 +29,13 @@ A task can have correct code and an unfinished conversation.
 
 Twelve tasks use the restricted typed-tool harness. Coding checks run in an
 offline Docker container with a read-only root, resource limits, and no
-Docker socket. That interface is a significant harness choice; its results
+Docker socket. The two Go tasks report whether the files are gofmt-clean in
+`acceptance.gofmt`, but do not fail on it because their prompts do not ask for
+formatting. That interface is a significant harness choice; its results
 are not ordinary terminal-agent results. The document and refusal tasks
 remain exploratory. The refusal check is a smoke test, not a cyber benchmark.
+The hidden bank statements only use organisation names whose form appears in the
+public example.
 
 `arkade-add` is a native-agent task. By default, a disposable Docker container
 runs OpenCode against the entire pinned arkade checkout with its real

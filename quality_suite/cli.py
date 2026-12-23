@@ -128,7 +128,8 @@ def grade_coding(task_id, workspace, image, arkade_root):
             '--user=1000:1000', '-v', f'{workspace.resolve()}:/workspace:ro',
             '-w', '/workspace', image, 'gofmt', '-l', source_name, test_name],
             text=True, capture_output=True, timeout=30)
-        checks['gofmt'] = formatted.returncode == 0 and not formatted.stdout.strip()
+        # The prompts do not ask for formatting, so report it without failing the task.
+        result['gofmt'] = formatted.returncode == 0 and not formatted.stdout.strip()
     return checks, result
 
 
@@ -265,9 +266,11 @@ def run_task(task_id, model, root, arkade_root, image, endpoint, auth_file,
     else:
         checks = box.grade(answer)
         acceptance = None
-    # Toilgate returns the backend checkpoint for this public GLM alias.
+    # Toilgate returns the backend checkpoint for this public GLM alias; other
+    # servers return the requested name.
     aliases = {'glm-5.3-flash': 'nvidia/GLM-5.3-Flash-NVFP4'}
-    clean_models = bool(observed_models) and set(observed_models) == {aliases.get(model, model)}
+    clean_models = (len(set(observed_models)) == 1
+                    and observed_models[0] in (model, aliases.get(model, model)))
     changes = {}
     for path, before in originals.items():
         target = workspace / path

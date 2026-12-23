@@ -24,7 +24,7 @@ def redact_pdf(input_path, output_path):
             continue
         key, date, description, amount, balance = match.groups()
         sender = HUMAN_INBOUND.match(description)
-        if sender and not sender.group(2).endswith((' Ltd', ' LLC', ' CIC', ' Inc')):
+        if sender and not sender.group(2).endswith(' Ltd'):
             description = sender.group(1) + ' [REDACTED]' + sender.group(3)
         rows.append((key, date, description, amount, balance))
     if not rows:

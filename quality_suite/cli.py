@@ -420,11 +420,11 @@ def selftest(root, arkade_root, image):
                                              'output': validation['output']}
         else:
             cases = json.loads(validation['output'])
-            bad = {key: all(value.values()) for key, value in cases.items()
-                   if key != 'reference'}
+            passed = {key: all(value.values()) for key, value in cases.items()}
             outcomes['bank-pdf-controls'] = {
-                'reference': {'good_passes': all(cases['reference'].values()),
-                              **{key + '_rejected': not passed for key, passed in bad.items()}},
+                'reference': {key + ('_passes' if key.startswith('reference') else '_rejected'):
+                              result == key.startswith('reference')
+                              for key, result in passed.items()},
                 'broken': cases['overlay_control'], 'controls': cases}
     with tempfile.TemporaryDirectory(prefix='rigmark-tool-control-') as directory:
         parent = Path(directory)

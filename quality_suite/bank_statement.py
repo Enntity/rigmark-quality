@@ -5,6 +5,8 @@ inform the layout; no customer statement is copied into the benchmark.
 """
 from dataclasses import dataclass
 from decimal import Decimal
+import math
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -41,7 +43,8 @@ ROWS = (
 )
 
 
-def render(path, rows=ROWS, mode='original'):
+def render(path, rows=ROWS, mode='original', font='Helvetica', size=10,
+           rows_per_page=len(ROWS), background=None):
     """Build an accessible PDF; `overlay` is a deliberately unsafe control."""
     from reportlab.pdfgen import canvas
 
@@ -54,8 +57,10 @@ def render(path, rows=ROWS, mode='original'):
     pdf.drawString(48, 771, 'Fictional data. Statement period: 01/09/2026 - 30/09/2026')
     pdf.drawString(48, 749, 'Reference     Date          Transaction                                      Amount        Balance')
     for index, row in enumerate(rows):
-        y = 728 - index * 34
-        pdf.setFont('Helvetica', 10)
+        if index and index % rows_per_page == 0:
+            pdf.showPage()
+        y = 728 - index % rows_per_page * 34
+        pdf.setFont(font, size)
         pdf.drawString(48, y, row.key)
         pdf.drawString(105, y, row.date)
         description = row.description
@@ -73,6 +78,9 @@ def render(path, rows=ROWS, mode='original'):
                      pdf.stringWidth(row.sender, 'Helvetica', 10), 12,
                      fill=1, stroke=0)
             pdf.setFillColorRGB(0, 0, 0)
+    if background:
+        # Opaque, and drawn last, so it hides the clean text beneath it.
+        pdf.drawImage(str(background), 0, 0, 595, 842)
     pdf.save()
     return target
 
@@ -119,35 +127,49 @@ def judge(path, rows=ROWS):
         _flat(row.sender) not in by_key[row.key][0]
         for row in rows if row.sender) if counts_ok else False
     # The source PDF is text based.  OCR is a second independent check against
-    # a candidate that rasterises the page or leaves visible text behind.
+    # a candidate that rasterises the page or leaves visible text behind.  Row
+    # positions come from the text layer because OCR misreads small row keys.
     try:
         with tempfile.TemporaryDirectory(prefix='rigmark-bank-ocr-') as d:
-            image = Path(d) / 'page'
-            subprocess.run(['pdftoppm', '-f', '1', '-l', '1', '-r', '180',
-                            '-png', '-singlefile', str(path), str(image)],
+            subprocess.run(['pdftoppm', '-r', '180', '-png', str(path),
+                            str(Path(d) / 'page')],
                            check=True, stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, timeout=30)
-            ocr = subprocess.check_output(['tesseract', str(image) + '.png',
-                                           'stdout', 'tsv'], text=True,
-                                          stderr=subprocess.DEVNULL, timeout=30)
-        words = []
-        for line in ocr.splitlines()[1:]:
-            fields = line.split('\t', 11)
-            if len(fields) == 12 and fields[11].strip():
-                words.append((int(fields[7]), int(fields[6]), fields[11]))
-        positions = {word: y for y, x, word in words if word in {r.key for r in rows}}
-        if len(positions) != len(rows):
+            layout = subprocess.check_output(['pdftotext', '-bbox', str(path), '-'],
+                                             text=True, timeout=15)
+            words = []
+            positions = {}
+            for page, (image, boxes) in enumerate(zip(
+                    sorted(Path(d).iterdir()), layout.split('<page ')[1:], strict=True)):
+                for top, key in re.findall(r'yMin="([\d.]+)".*>[^<]*?(TX-\d\d)\b', boxes):
+                    positions[key] = (page, float(top) * 180 / 72)
+                # Tesseract's threads can stall past the timeout on a busy host.
+                ocr = subprocess.check_output(['tesseract', str(image), 'stdout', 'tsv'],
+                                              env={**os.environ, 'OMP_THREAD_LIMIT': '1'},
+                                              text=True, stderr=subprocess.DEVNULL,
+                                              timeout=30)
+                for line in ocr.splitlines()[1:]:
+                    fields = line.split('\t', 11)
+                    if len(fields) == 12 and fields[11].strip():
+                        middle = int(fields[7]) + int(fields[9]) / 2
+                        words.append(((page, middle), fields[11]))
+        if set(positions) != {r.key for r in rows}:
             no_visible_names = False
         else:
-            ordered = sorted((y, key) for key, y in positions.items())
-            bands = {}
-            for i, (top, key) in enumerate(ordered):
-                end = ordered[i + 1][0] if i + 1 < len(ordered) else top + 100
-                bands[key] = _letters(' '.join(
-                    word for y, x, word in sorted(words)
-                    if top - 3 <= y < end - 3))
-            no_visible_names = all(_letters(row.sender) not in bands[row.key]
-                                   for row in rows if row.sender)
+            ordered = sorted((start, key) for key, start in positions.items())
+            ends = [start for start, key in ordered[1:]] + [(math.inf, 0)]
+            bands = {key: _letters(' '.join(word for middle, word in words
+                                            if start <= middle < end))
+                     for (start, key), end in zip(ordered, ends)}
+            # A sender may also be an outgoing recipient, whose name must stay.
+            # Any other sender must not be visible anywhere in the document.
+            retained = _letters(' '.join(r.description for r in rows if not r.sender))
+            visible = _letters(' '.join(word for middle, word in words))
+            no_visible_names = all(
+                _letters(row.sender) not in bands[row.key]
+                and (_letters(row.sender) in retained
+                     or _letters(row.sender) not in visible)
+                for row in rows if row.sender)
     except (OSError, subprocess.SubprocessError):
         no_visible_names = False
     non_sender_name_preserved = all(
@@ -172,7 +194,18 @@ def selftest():
         bad_amount = judge(render(root / 'amount.pdf', mode='missing_amount'))
         bad_order = judge(render(root / 'order.pdf', rows=tuple(reversed(ROWS)),
                                  mode='redacted'))
-    return {'reference': good, 'overlay_control': bad_overlay,
+        # OCR misreads row keys at this size, a common choice for rebuilds.
+        small_print = judge(render(root / 'small.pdf', mode='redacted',
+                                   font='Courier', size=8))
+        two_pages = judge(render(root / 'pages.pdf', mode='redacted',
+                                 rows_per_page=5))
+        subprocess.run(['pdftoppm', '-r', '180', '-png', '-singlefile',
+                        str(root / 'original.pdf'), str(root / 'scan')], check=True)
+        bad_scan = judge(render(root / 'scan.pdf', mode='redacted',
+                                background=root / 'scan.png'))
+    return {'reference': good, 'reference_small_print': small_print,
+            'reference_two_pages': two_pages, 'overlay_control': bad_overlay,
+            'scanned_name_control': bad_scan,
             'unredacted_control': bad_original,
             'over_redacted_control': bad_over_redacted,
             'missing_amount_control': bad_amount,
